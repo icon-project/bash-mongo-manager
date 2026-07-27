@@ -167,3 +167,38 @@ There is no linter configured; if changing the script, validate manually with
 Define a function, then add a `case` branch in the dispatcher at the bottom that calls
 `health_check` (if it touches Mongo/S3) and forwards positional args as `"${2:-}"` etc.
 Also add a line to `help()`.
+
+<!-- BEGIN LOCAL DEV RESOURCE COMMANDS -->
+## Resource-safe commands for AI agents (shared dev server)
+
+> **Read `~/CLAUDE.md` → "Shared dev-server resource policy" first.** It defines `dev-status`, the go/no-go thresholds (RAM < 8 GiB, swap > 8 GiB, load > 20, another heavy job running) and the `heavy-run` lock. This section only maps that policy onto this repo.
+>
+> These are **instructions for which commands an interactive AI agent runs on this dev box.** They change nothing for the scheduled systemd timers or for developers, and **`mongo_backup_manager.sh`, `setup_schedule.sh`, the `systemd/` units, and `.env` must never be edited to enforce them.**
+
+**Package manager:** **none** — pure Bash. No Node, no npm/pnpm, no Python.
+**Test runner:** **none — no Vitest, no Jest, no test suite.** Per [Running](#running) above, validation is `bash -n mongo_backup_manager.sh` and ideally `shellcheck`.
+
+### Targeted first — run these directly, no `heavy-run`
+
+Syntax and lint checks are trivial, as are the read-only listings:
+
+```bash
+bash -n mongo_backup_manager.sh
+shellcheck mongo_backup_manager.sh
+./mongo_backup_manager.sh help
+./mongo_backup_manager.sh list_backups_local
+./mongo_backup_manager.sh list_backups_s3
+```
+
+### `backup` / `restore` / `download_backup` — `heavy-run`, and confirm first
+
+These are **not** CPU-heavy, but they are long-running and **disk/IO-heavy** (mongodump, gzip, multi-GB copies in and out of `backups/`). `heavy-run`'s `ionice -c2 -n7` is exactly what keeps them from starving the other agent's build, and the lock stops two dumps overlapping. Give them a generous timeout — a real dump can exceed 20 minutes:
+
+```bash
+heavy-run timeout 60m ./mongo_backup_manager.sh backup
+heavy-run timeout 60m ./mongo_backup_manager.sh download_backup <file.gz>
+heavy-run timeout 60m ./mongo_backup_manager.sh restore <file> [src_db src_coll dst_db dst_coll]
+```
+
+**Before running any of these, get explicit user confirmation.** They are state-changing and outward-facing — `backup` uploads to S3 and prunes, `restore` writes to a live MongoDB — so Golden Rule 3 in `~/CLAUDE.md` applies on top of the resource rules. Check free disk (`df -h`) as well as `dev-status`: this repo's failure mode is filling the disk, not exhausting RAM.
+<!-- END LOCAL DEV RESOURCE COMMANDS -->
