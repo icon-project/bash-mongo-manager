@@ -161,6 +161,12 @@ MONGO_TLS_ALLOW_INVALID=$(echo "${MONGO_TLS_ALLOW_INVALID:-false}" | tr '[:upper
 # bucket (one source of truth). Validated in health_check before use.
 S3_RETENTION_DAYS="${S3_RETENTION_DAYS:-7}"
 
+# Number of days of local backups kept in $BACKUP_DIR. Default 7. Keep this short
+# when S3 holds the long-term copies: with hourly backups every day kept costs 24
+# dumps of disk on the Mongo host. Must be a positive integer; there is no "0" (a
+# zero would delete the dump this run just wrote). Validated in health_check.
+LOCAL_RETENTION_DAYS="${LOCAL_RETENTION_DAYS:-7}"
+
 # Function to check if the required environment variables are set correctly
 health_check() {
   echo "Performing health check..."
@@ -189,6 +195,14 @@ health_check() {
     # days, not 10. Canonicalizing here fixes both use sites at once.
     S3_RETENTION_DAYS=$((10#$S3_RETENTION_DAYS))
   fi
+
+  # LOCAL_RETENTION_DAYS drives a delete on every backup run, whatever USE_REMOTE
+  # says, so validate it unconditionally. Same base-10 normalization as above.
+  if ! [[ "$LOCAL_RETENTION_DAYS" =~ ^[0-9]+$ ]] || [ "$((10#$LOCAL_RETENTION_DAYS))" -lt 1 ]; then
+    echo "Error: LOCAL_RETENTION_DAYS must be a positive integer (got '$LOCAL_RETENTION_DAYS')."
+    exit 1
+  fi
+  LOCAL_RETENTION_DAYS=$((10#$LOCAL_RETENTION_DAYS))
 
   # Validate alert configuration up front when alerting is enabled, so a run that
   # relies on being notified on failure can't silently have no working
@@ -624,10 +638,11 @@ backup() {
     aws s3 cp "$BACKUP_FILE" "$S3_BACKUP_PATH" --profile "$AWS_PROFILE"
     echo "Backup uploaded to S3 successfully."
 
-    # Prune S3 backups older than S3_RETENTION_DAYS (default 7, mirroring the local
-    # find -mtime +7 below). S3_RETENTION_DAYS=0 skips this block entirely, handing
-    # retention to an S3 lifecycle policy on the bucket (see README) so the tool and
-    # the lifecycle rule don't compete over the same objects.
+    # Prune S3 backups older than S3_RETENTION_DAYS (default 7, the same default as
+    # LOCAL_RETENTION_DAYS for the local prune below). S3_RETENTION_DAYS=0 skips
+    # this block entirely, handing retention to an S3 lifecycle policy on the bucket
+    # (see README) so the tool and the lifecycle rule don't compete over the same
+    # objects.
     # S3 has no server-side age filter, so list the keys under the prefix and
     # compare the timestamp embedded in each backup's name against a cutoff built
     # the same way the names are (host-local time, like TIMESTAMP above). The name
@@ -675,11 +690,13 @@ backup() {
     echo "Skipping S3 upload because USE_REMOTE=false."
   fi
 
-  # Cleanup old backups (keep last 7 days). Restrict to this tool's own
-  # mongo_backup_*.gz names (matching the S3 prune) so an unrelated .gz a user
-  # placed in the backups dir is never deleted.
+  # Cleanup old backups (keep the last LOCAL_RETENTION_DAYS days). Restrict to this
+  # tool's own mongo_backup_*.gz names (matching the S3 prune) so an unrelated .gz
+  # a user placed in the backups dir is never deleted. -mmin, not -mtime: -mtime
+  # +N rounds the age down to whole days, so it only matches files at least N+1
+  # days old and keeps a day more than asked (192 hourly dumps, not 168, at 7).
   stage "local prune"
-  find "$BACKUP_DIR" -type f -mtime +7 -name "mongo_backup_*.gz" \
+  find "$BACKUP_DIR" -type f -mmin +$(( LOCAL_RETENTION_DAYS * 1440 )) -name "mongo_backup_*.gz" \
     -exec echo "Deleting old backup file: " {} \; -exec rm {} \;
 
   echo "Backup completed successfully at $TIMESTAMP and saved to $BACKUP_FILE."

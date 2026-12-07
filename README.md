@@ -96,7 +96,8 @@ USE_TLS="false"        # set to true when the mongod runs net.tls.mode=requireTL
 | `MONGO_DB_NAME`    | Name of the MongoDB database to backup.|
 | `USE_CREDENTIALS`  | When `false`, skips MongoDB username/password in dump/restore commands. Defaults to `true`.|
 | `USE_REMOTE`       | When `true`, enables S3 upload/download/list/prune. Defaults to `false` (local-only); set `true` to use S3.|
-| `S3_RETENTION_DAYS`| Days after which S3 backups are pruned. Defaults to `7`. `0` skips the S3 prune entirely so an S3 lifecycle rule owns retention. Must be a non-negative integer (validated when `USE_REMOTE=true`). Only affects S3 — the local disk prune is always 7 days.|
+| `S3_RETENTION_DAYS`| Days after which S3 backups are pruned. Defaults to `7`. `0` skips the S3 prune entirely so an S3 lifecycle rule owns retention. Must be a non-negative integer (validated when `USE_REMOTE=true`). Only affects S3; the local prune is `LOCAL_RETENTION_DAYS`.|
+| `LOCAL_RETENTION_DAYS`| Days of backups kept in the local `backups/` dir. Defaults to `7`. Must be a positive integer (always validated, since the local prune runs whatever `USE_REMOTE` says). With hourly backups each day kept is 24 dumps on disk, so use `1`–`2` when S3 holds the long-term copies.|
 | `USE_ALERTS`       | When `true`, enables failure alerting (see "Failure alerting" below). Defaults to `false`. Requires at least one destination below; validated in `health_check`.|
 | `DISCORD_WEBHOOK_URL` | Discord webhook URL to post a failure alert to (required for Discord alerts when `USE_ALERTS=true`). **Secret — never commit.**|
 | `TELEGRAM_BOT_TOKEN`  | Telegram bot token from `@BotFather` (required, together with `TELEGRAM_CHAT_ID`, for Telegram alerts when `USE_ALERTS=true`). **Secret — never commit.**|
@@ -325,7 +326,7 @@ The cron user must be able to run `docker` (member of the `docker` group, or roo
 
 Every `backup` run prunes old backups from **both** locations:
 
-- **Local** — `find -mtime +7` removes `*.gz` files older than 7 days under `backups/` (fixed at 7 days).
+- **Local** — removes this tool's `mongo_backup_*.gz` files under `backups/` that are older than `LOCAL_RETENTION_DAYS` (default 7). Age is measured in minutes, so `1` keeps exactly the last 24 hours.
 - **S3** — objects under the `mongodb-backups/` prefix whose embedded timestamp is older than `S3_RETENTION_DAYS` (default 7) are deleted (requires `s3:ListBucket` + `s3:DeleteObject`, both in the IAM policy above). This is best-effort: a transient S3 error warns but does not fail an otherwise-successful backup.
 
 For defence-in-depth you can *also* add an S3 **lifecycle rule** on the `mongodb-backups/` prefix to expire (or transition to Glacier) old objects, so retention still happens even if a scheduled run is skipped for a long stretch.

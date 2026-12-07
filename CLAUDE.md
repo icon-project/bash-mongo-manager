@@ -49,7 +49,7 @@ There is no linter configured; if changing the script, validate manually with
     destination and the `alert` command actually posts (see the alerting bullet below).
 - **`health_check`** runs before every command (except `help` and `alert`) and builds its
   required-var list dynamically from the flags above. Adding a new required var means updating
-  `REQUIRED_VARS` there. It also validates `S3_RETENTION_DAYS` (when remote) and the alert
+  `REQUIRED_VARS` there. It also validates `S3_RETENTION_DAYS` (when remote), `LOCAL_RETENTION_DAYS` (always) and the alert
   config (when alerting): a half-configured Telegram (only one of token/chat-id) or
   `USE_ALERTS=true` with no destination is rejected — never echoing any secret value.
 - **Container-name resolution** (`resolve_container`): `CONTAINER_NAME` may be an exact name
@@ -72,8 +72,9 @@ There is no linter configured; if changing the script, validate manually with
 - **Backup flow**: `mongodump --archive --gzip` writes *inside* the container to a bare
   filename, then `docker cp` pulls it to `./backups/`, then `docker exec rm -f` deletes the
   in-container copy (nothing else would — otherwise dumps pile up in the container's writable
-  layer), then optional S3 upload, then a `find -mtime +7` prune of local `mongo_backup_*.gz`
-  (name-restricted so an unrelated `.gz` in the dir is never deleted). Filenames
+  layer), then optional S3 upload, then a prune of local `mongo_backup_*.gz` older than
+  `LOCAL_RETENTION_DAYS` (default `7`; name-restricted so an unrelated `.gz` in the dir is
+  never deleted). Filenames
   are `mongo_backup_<TIMESTAMP>.gz`.
   **Retention runs on both sides**: after upload (when remote is on) it also prunes S3 —
   `list-objects-v2` under the `mongodb-backups/` prefix, then deletes any `mongo_backup_*.gz`
@@ -85,8 +86,10 @@ There is no linter configured; if changing the script, validate manually with
   best-effort (warns, doesn't abort) since the dump already uploaded; it needs `s3:ListBucket`
   + `s3:DeleteObject`. `S3_RETENTION_DAYS=0` skips the S3 prune entirely (an S3 lifecycle
   policy owns retention instead); `health_check` validates it as a non-negative integer when
-  `USE_REMOTE=true`. Only the S3 side is configurable — the local `find -mtime +7` is still
-  fixed at 7 days.
+  `USE_REMOTE=true`. The local prune uses `find -mmin +$((LOCAL_RETENTION_DAYS*1440))`, not
+  `-mtime +N`: `-mtime` rounds age down to whole days and keeps one day more than asked.
+  `health_check` validates `LOCAL_RETENTION_DAYS` as a positive integer on every run (no `0`:
+  that would delete the dump just written).
 - **Restore flow**: `docker cp` the archive into the container's `/tmp`, then `mongorestore
   --drop`. With no remap args it restores `--nsInclude=${MONGO_DB_NAME}.*`. With all four
   remap args it uses `--nsInclude/--nsFrom/--nsTo` to move `src_db.src_coll → dst_db.dst_coll`
